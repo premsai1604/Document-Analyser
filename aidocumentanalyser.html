@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-gray-100">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Document Analyser</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Mammoth.js for .docx files -->
+    <script src="https://unpkg.com/mammoth@1.4.15/mammoth.browser.js"></script>
+    <!-- PDF.js for .pdf files -->
+    <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.3.136/build/pdf.min.mjs" type="module"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .container {
+            max-width: 800px;
+        }
+        .message-box {
+            display: none;
+        }
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            border-left-color: #3b82f6;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        #image-preview {
+            max-height: 24rem; /* h-96 equivalent */
+        }
+        .tab-button.active {
+            background-color: #e0e7ff;
+            color: #3b82f6;
+            font-weight: 600;
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen">
+    <div class="container bg-white p-8 rounded-2xl shadow-xl flex flex-col items-center">
+        <h1 class="text-3xl font-bold text-gray-800 mb-6 text-center">AI Document Analyser</h1>
+        <p class="text-gray-500 mb-6 text-center">
+            Upload a document or an image to get an instant summary.
+        </p>
+
+        <div class="w-full mb-6">
+            <label for="file-input" class="block text-sm font-medium text-gray-700 mb-2">Select a document:</label>
+            <input type="file" id="file-input" accept=".txt,.docx,.pdf,image/*" class="w-full text-sm text-gray-500
+                file:mr-4 file:py-2 file:px-4
+                file:rounded-full file:border-0
+                file:text-sm file:font-semibold
+                file:bg-blue-50 file:text-blue-700
+                hover:file:bg-blue-100
+            "/>
+        </div>
+
+        <div id="image-preview-container" class="w-full flex justify-center mb-6 hidden">
+            <img id="image-preview" src="#" alt="Document preview" class="rounded-xl shadow-md">
+        </div>
+
+        <button id="analyze-button" disabled class="bg-blue-600 text-white font-semibold py-3 px-6 rounded-full shadow-lg hover:bg-blue-700 transition-colors duration-200 disabled:bg-blue-300 disabled:cursor-not-allowed">
+            Analyze Document
+        </button>
+
+        <div id="loading-indicator" class="mt-6 hidden">
+            <div class="spinner"></div>
+        </div>
+
+        <div id="message-box" class="message-box w-full mt-6 p-4 rounded-xl text-center font-medium transition-opacity duration-300"></div>
+
+        <div id="results-container" class="w-full mt-6 hidden">
+            <div class="flex border-b border-gray-200 mb-4">
+                <button id="tab-summary" class="tab-button active flex-1 py-2 px-4 text-gray-600 rounded-t-lg transition-colors duration-200">Summary</button>
+                <button id="tab-topics" class="tab-button flex-1 py-2 px-4 text-gray-600 rounded-t-lg transition-colors duration-200">Topics</button>
+                <button id="tab-questions" class="tab-button flex-1 py-2 px-4 text-gray-600 rounded-t-lg transition-colors duration-200">Questions</button>
+                <button id="tab-nlp-concepts" class="tab-button flex-1 py-2 px-4 text-gray-600 rounded-t-lg transition-colors duration-200">Concepts</button>
+            </div>
+            
+            <div id="content-summary" class="tab-content bg-gray-50 p-6 rounded-xl text-gray-800 leading-relaxed shadow-inner">
+                <p>Select a file and click "Analyze" to see the summary here.</p>
+            </div>
+            
+            <div id="content-topics" class="tab-content hidden bg-gray-50 p-6 rounded-xl text-gray-800 leading-relaxed shadow-inner">
+                <p>Important topics will appear here.</p>
+            </div>
+            
+            <div id="content-questions" class="tab-content hidden bg-gray-50 p-6 rounded-xl text-gray-800 leading-relaxed shadow-inner">
+                <p>Questions and answers will appear here.</p>
+            </div>
+
+            <div id="content-nlp-concepts" class="tab-content hidden bg-gray-50 p-6 rounded-xl text-gray-800 leading-relaxed shadow-inner">
+                <p>NLP concepts will appear here.</p>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { getDocument, GlobalWorkerOptions } from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.3.136/build/pdf.min.mjs';
+
+        // Set the workerSrc for PDF.js
+        GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.3.136/build/pdf.worker.min.mjs';
+
+        // API key and configuration
+        const API_KEY = "AIzaSyATTp1GD7L7vt58m31HvF_odHELNdWBiXU";
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${API_KEY}`;
+        const API_URL_IMAGE = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${API_KEY}`;
+
+
+        // DOM element references
+        const fileInput = document.getElementById('file-input');
+        const analyzeButton = document.getElementById('analyze-button');
+        const imagePreview = document.getElementById('image-preview');
+        const imagePreviewContainer = document.getElementById('image-preview-container');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const resultsContainer = document.getElementById('results-container');
+        const messageBox = document.getElementById('message-box');
+
+        const tabButtons = document.querySelectorAll('.tab-button');
+        const tabContents = document.querySelectorAll('.tab-content');
+        const contentSummary = document.getElementById('content-summary');
+        const contentTopics = document.getElementById('content-topics');
+        const contentQuestions = document.getElementById('content-questions');
+        const contentNlpConcepts = document.getElementById('content-nlp-concepts');
+
+        const SUPPORTED_FILE_TYPES = ['.txt', '.docx', '.pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/bmp'];
+        let selectedFile = null;
+        let documentText = null;
+
+        /**
+         * Shows a message in the message box.
+         * @param {string} message The message to display.
+         * @param {boolean} isError True if it's an error message.
+         */
+        function showMessage(message, isError = false) {
+            messageBox.textContent = message;
+            messageBox.style.display = 'block';
+            messageBox.className = `w-full mt-6 p-4 rounded-xl text-center font-medium transition-opacity duration-300 ${isError ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`;
+        }
+
+        /**
+         * Hides the message box.
+         */
+        function hideMessage() {
+            messageBox.style.display = 'none';
+        }
+
+        /**
+         * Toggles the loading indicator's visibility.
+         * @param {boolean} isLoading True to show, false to hide.
+         */
+        function showLoading(isLoading) {
+            loadingIndicator.style.display = isLoading ? 'flex' : 'none';
+        }
+
+        /**
+         * Handles the file selection event.
+         */
+        function handleFileSelection(event) {
+            hideMessage();
+            selectedFile = event.target.files[0];
+            documentText = null; // Reset document text
+            if (!selectedFile) {
+                analyzeButton.disabled = true;
+                imagePreviewContainer.classList.add('hidden');
+                resultsContainer.classList.add('hidden');
+                return;
+            }
+
+            const fileExtension = selectedFile.name.split('.').pop().toLowerCase();
+            const fileType = selectedFile.type;
+            const isSupported = SUPPORTED_FILE_TYPES.includes(fileType) || SUPPORTED_FILE_TYPES.includes(`.${fileExtension}`);
+
+            if (!isSupported) {
+                showMessage(`Unsupported file format: .${fileExtension}. Please select a .txt, .docx, .pdf, or image file.`, true);
+                analyzeButton.disabled = true;
+                imagePreviewContainer.classList.add('hidden');
+                return;
+            }
+
+            if (fileType.startsWith('image/')) {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    imagePreview.src = e.target.result;
+                    imagePreviewContainer.classList.remove('hidden');
+                };
+                reader.readAsDataURL(selectedFile);
+            } else {
+                imagePreviewContainer.classList.add('hidden');
+            }
+
+            analyzeButton.disabled = false;
+            resultsContainer.classList.add('hidden');
+            // Reset tab content
+            contentSummary.innerHTML = '<p>Select a file and click "Analyze" to see the summary here.</p>';
+            contentTopics.innerHTML = '<p>Important topics will appear here.</p>';
+            contentQuestions.innerHTML = '<p>Questions and answers will appear here.</p>';
+            contentNlpConcepts.innerHTML = '<p>NLP concepts will appear here.</p>';
+            showTab('summary');
+        }
+
+        /**
+         * Switches the active tab.
+         * @param {string} tabId The ID of the tab to activate ('summary', 'topics', 'questions').
+         */
+        function showTab(tabId) {
+            tabButtons.forEach(button => {
+                if (button.id === `tab-${tabId}`) {
+                    button.classList.add('active');
+                } else {
+                    button.classList.remove('active');
+                }
+            });
+
+            tabContents.forEach(content => {
+                if (content.id === `content-${tabId}`) {
+                    content.classList.remove('hidden');
+                } else {
+                    content.classList.add('hidden');
+                }
+            });
+        }
+
+        tabButtons.forEach(button => {
+            button.addEventListener('click', () => {
+                const tabId = button.id.replace('tab-', '');
+                showTab(tabId);
+            });
+        });
+
+        /**
+         * Extracts text from a document file.
+         * @param {File} file The file to extract text from.
+         * @returns {Promise<string>} A promise that resolves with the extracted text.
+         */
+        async function extractTextFromFile(file) {
+            const fileExtension = file.name.split('.').pop().toLowerCase();
+            const reader = new FileReader();
+
+            return new Promise((resolve, reject) => {
+                reader.onload = async (e) => {
+                    let text = '';
+                    try {
+                        switch (fileExtension) {
+                            case 'txt':
+                                text = e.target.result;
+                                break;
+                            case 'docx':
+                                const result = await mammoth.extractRawText({ arrayBuffer: e.target.result });
+                                text = result.value;
+                                break;
+                            case 'pdf':
+                                const typedarray = new Uint8Array(e.target.result);
+                                const pdf = await getDocument({ data: typedarray }).promise;
+                                for (let i = 1; i <= pdf.numPages; i++) {
+                                    const page = await pdf.getPage(i);
+                                    const content = await page.getTextContent();
+                                    text += content.items.map(item => item.str).join(' ');
+                                }
+                                break;
+                            default:
+                                reject(new Error("Unsupported file format"));
+                                return;
+                        }
+                        resolve(text);
+                    } catch (error) {
+                        reject(error);
+                    }
+                };
+
+                reader.onerror = (error) => reject(error);
+
+                if (fileExtension === 'txt') {
+                    reader.readAsText(file);
+                } else {
+                    reader.readAsArrayBuffer(file);
+                }
+            });
+        }
+
+        /**
+         * Sends an API request to the AI model.
+         * @param {string} prompt The text prompt for the model.
+         * @param {object} schema The JSON schema for the response.
+         * @param {string} content The document text or base64 image data.
+         * @param {string} contentType 'text' or 'image'.
+         * @param {string} mimeType The mime type for image data.
+         * @returns {Promise<object>} A promise that resolves with the parsed JSON response.
+         */
+        async function sendRequest(prompt, schema, content, contentType, mimeType = null) {
+            let payload;
+            let apiUrl;
+
+            if (contentType === 'image') {
+                payload = {
+                    contents: [{
+                        role: "user",
+                        parts: [
+                            { text: prompt },
+                            { inlineData: { mimeType: mimeType, data: content } }
+                        ]
+                    }],
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: schema
+                    }
+                };
+                apiUrl = API_URL_IMAGE;
+            } else {
+                payload = {
+                    contents: [{
+                        role: "user",
+                        parts: [{ text: `${prompt} Document text: ${content}` }]
+                    }],
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: schema
+                    }
+                };
+                apiUrl = API_URL;
+            }
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (response.status === 403) {
+                    throw new Error("An authentication error occurred. Please ensure your API key is correctly configured for this environment.");
+                }
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(`API Error: ${errorData.error.message}`);
+                }
+
+                const result = await response.json();
+                const jsonText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!jsonText) {
+                    throw new Error("API response was empty or malformed.");
+                }
+
+                let parsedData;
+                try {
+                    parsedData = JSON.parse(jsonText);
+                    return parsedData;
+                } catch (jsonError) {
+                    console.error('JSON parsing failed:', jsonError);
+                    throw new Error("The AI provided an incomplete or invalid response. Please try with a different document or a smaller version.");
+                }
+
+            } catch (error) {
+                throw error;
+            }
+        }
+
+        /**
+         * Handles the analyze button click event.
+         */
+        async function handleAnalyze() {
+            if (!selectedFile) {
+                showMessage('Please select a file first.', true);
+                return;
+            }
+
+            hideMessage();
+            showLoading(true);
+            analyzeButton.disabled = true;
+            resultsContainer.classList.remove('hidden');
+            showTab('summary');
+
+            const mimeType = selectedFile.type;
+            let content = null;
+            let contentType = mimeType.startsWith('image/') ? 'image' : 'text';
+
+            try {
+                if (contentType === 'image') {
+                    showMessage('Loading image and preparing for analysis...');
+                    content = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = (e) => resolve(e.target.result.split(',')[1]);
+                        reader.onerror = reject;
+                        reader.readAsDataURL(selectedFile);
+                    });
+                } else {
+                    showMessage('Extracting text from document...');
+                    content = await extractTextFromFile(selectedFile);
+                    if (!content) {
+                        throw new Error("Could not extract text from document.");
+                    }
+                }
+            } catch (error) {
+                console.error('An error occurred during content extraction:', error);
+                showMessage(`Failed to process file: ${error.message}`, true);
+                showLoading(false);
+                analyzeButton.disabled = false;
+                return;
+            }
+
+            // Define the JSON schemas for each part of the analysis
+            const summarySchema = { type: "OBJECT", properties: { "summary": { "type": "STRING" } } };
+            const topicsSchema = {
+                type: "ARRAY",
+                items: {
+                    type: "OBJECT",
+                    properties: { "topic": { "type": "STRING" }, "explanation": { "type": "STRING" } }
+                }
+            };
+            const questionsSchema = {
+                type: "ARRAY",
+                items: {
+                    type: "OBJECT",
+                    properties: { "question": { "type": "STRING" }, "answer": { "type": "STRING" } }
+                }
+            };
+
+            const promptSummary = "Provide a concise, paragraph-based summary of the document's main points.";
+            const promptTopics = "Generate a JSON array of objects. Each object should have a 'topic' and an 'explanation' key, describing 5-7 key concepts from the document in detail.";
+            const promptQuestions = "Generate a JSON array of objects. Each object should have a 'question' and an 'answer' key, with 5-7 thought-provoking questions and their answers based on the document.";
+
+            contentSummary.innerHTML = '<p class="text-gray-500">Analyzing summary...</p>';
+            contentTopics.innerHTML = '<p class="text-gray-500">Analyzing topics...</p>';
+            contentQuestions.innerHTML = '<p class="text-gray-500">Analyzing questions...</p>';
+            showMessage('Sending requests to AI model...');
+
+            try {
+                // Use Promise.all() to make all requests concurrently
+                const [summaryData, topicsData, questionsData] = await Promise.all([
+                    sendRequest(promptSummary, summarySchema, content, contentType, mimeType),
+                    sendRequest(promptTopics, topicsSchema, content, contentType, mimeType),
+                    sendRequest(promptQuestions, questionsSchema, content, contentType, mimeType)
+                ]);
+
+                // Update UI with all results once all promises are resolved
+                contentSummary.innerHTML = `<p>${summaryData.summary}</p>`;
+                
+                let topicsHtml = '<ul class="list-disc pl-5 space-y-4">';
+                topicsData.forEach(item => {
+                    topicsHtml += `<li><strong class="text-blue-600">${item.topic}</strong>: ${item.explanation}</li>`;
+                });
+                topicsHtml += '</ul>';
+                contentTopics.innerHTML = topicsHtml;
+
+                let questionsHtml = '<ul class="list-decimal pl-5 space-y-4">';
+                questionsData.forEach(item => {
+                    questionsHtml += `<li><strong class="text-blue-600">${item.question}</strong><br><strong>Answer:</strong> ${item.answer}</li>`;
+                });
+                questionsHtml += '</ul>';
+                contentQuestions.innerHTML = questionsHtml;
+
+                showMessage('Analysis complete!', false);
+
+            } catch (error) {
+                console.error('An error occurred during AI analysis:', error);
+                showMessage(`Failed to analyze document: ${error.message}`, true);
+            } finally {
+                showLoading(false);
+                analyzeButton.disabled = false;
+            }
+
+            // Populate NLP Concepts Tab regardless of analysis success
+            const nlpContent = `
+                <h2 class="text-2xl font-bold mb-4">How an LLM Processes Text: A Step-by-Step Breakdown</h2>
+                <p class="mb-4">This application uses a powerful Large Language Model (LLM) that processes text through a complex pipeline. Let's analyze a sample sentence, "Time flies like an arrow; fruit flies like a banana," to understand the process, especially how ambiguity is handled.</p>
+                <ul class="list-disc pl-5 space-y-4">
+                    <li>
+                        <strong class="text-blue-600">Step 1: Tokenization</strong>
+                        <p>The sentence is first broken down into individual units called **tokens**. This includes words and punctuation.
+                        <br>Example: <code>["Time", "flies", "like", "an", "arrow", ";", "fruit", "flies", "like", "a", "banana", "."]</code></p>
+                    </li>
+                    <li>
+                        <strong class="text-blue-600">Step 2: Morphological Analysis & Lemmatization</strong>
+                        <p>Next, the model examines the internal structure of words (**morphology**) and reduces them to their base form (**lemmatization**). For example, "flies" (the verb) is converted to its lemma "fly". This is where ambiguity first appears, as the model recognizes "flies" could also be the plural noun "fly."</p>
+                    </li>
+                    <li>
+                        <strong class="text-blue-600">Step 3: Syntactic Analysis (Parsing)</strong>
+                        <p>The model analyzes the grammatical structure of the sentence, which is critical for this ambiguous example. It identifies a **parse tree**, which is a hierarchical structure that shows the relationships between words. The first clause, "Time flies like an arrow," is understood as a subject-verb-prepositional phrase structure. The second clause, "fruit flies like a banana," is parsed differently, with "fruit flies" recognized as a single compound noun and "like" as a verb. This correct parsing is the key to resolving the sentence's meaning.</p>
+                    </li>
+                    <li>
+                        <strong class="text-blue-600">Step 4: Semantic Analysis & Disambiguation</strong>
+                        <p>This is where the model determines the meaning of the words and the sentence as a whole. The ambiguity of "flies" (verb vs. noun) and "like" (preposition vs. verb) is resolved by the model's knowledge of word relationships. The model's vast knowledge base helps it understand that "fruit flies" is a specific type of insect and that "like" is a verb in the second clause. This allows it to assign the correct meaning from multiple possibilities.</p>
+                    </li>
+                    <li>
+                        <strong class="text-blue-600">Step 5: Discourse Integration</strong>
+                        <p>The model doesn't analyze sentences in isolation. It integrates the current sentence with the broader text (discourse) to maintain a consistent understanding. For this example, if the surrounding text was about the speed of objects, the model might initially be biased towards the "Time flies like an arrow" interpretation. However, the unique structure of the second clause would force it to reconsider and correctly identify the complex, dual meaning.</p>
+                    </li>
+                    <li>
+                        <strong class="text-blue-600">Step 6: Pragmatic Analysis</strong>
+                        <p>Finally, the model considers the intent and tone behind the language. In this case, the model would recognize the sentence as a humorous or clever phrase, rather than a literal scientific statement. The unexpected and parallel structure of the two clauses, combined with the resolved ambiguity, points to an intent to play with language, which is part of the sentence's overall pragmatic meaning.</p>
+                    </li>
+                </ul>
+                <div class="mt-8">
+                    <h3 class="text-xl font-bold mb-2">Corpus and Treebank Explained</h3>
+                    <p class="text-gray-600 mb-4">The performance and knowledge of an LLM are a direct result of the data it was trained on. This is where the concepts of a corpus and a treebank come in.</p>
+                    <ul class="list-disc pl-5 space-y-2">
+                        <li>
+                            <strong class="text-blue-600">Corpus:</strong> A large, structured collection of text and speech data. Think of it as the raw library of knowledge an AI reads. This can include everything from books, articles, and websites to chat conversations. The size and diversity of the corpus are critical for the model's general knowledge.
+                        </li>
+                        <li>
+                            <strong class="text-blue-600">Treebank:</strong> A corpus that has been manually annotated with grammatical, or syntactic, information. Each sentence is "parsed" and represented as a tree structure that shows the relationships between words and phrases. A treebank is a valuable resource for training models to perform **syntactic analysis** accurately.
+                        </li>
+                    </ul>
+                    <p class="mt-4 text-gray-600">
+                        The specific corpus and treebanks used to train the Gemini family of models, including the one powering this app, are not public. However, they are known to be massive and highly diverse, including vast amounts of web content, books, and other datasets. This extensive and high-quality training data is what enables the model to perform the complex analysis you see here.
+                    </p>
+                </div>
+            `;
+            contentNlpConcepts.innerHTML = nlpContent;
+        }
+
+        // Add event listeners
+        fileInput.addEventListener('change', handleFileSelection);
+        analyzeButton.addEventListener('click', handleAnalyze);
+    </script>
+</body>
+</html>
